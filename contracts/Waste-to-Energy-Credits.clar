@@ -9,6 +9,9 @@
 (define-constant ERR_ORDER_ALREADY_FILLED (err u107))
 (define-constant ERR_INSUFFICIENT_CREDITS (err u108))
 (define-constant ERR_INVALID_PRICE (err u109))
+(define-constant ERR_EMPTY_BATCH (err u110))
+(define-constant ERR_BATCH_TOO_LARGE (err u111))
+(define-constant BATCH_MAX_SIZE u50)
 
 (define-map facilities
     principal
@@ -283,6 +286,122 @@
 
 (define-private (calculate-credits (energy-generated uint))
     (/ energy-generated u100)
+)
+
+(define-data-var batch-facility principal tx-sender)
+(define-data-var batch-efficiency uint u0)
+
+(define-private (process-entry-fold
+        (entry {
+            waste-type: (string-ascii 20),
+            amount: uint,
+        })
+        (state {
+            total-waste: uint,
+            total-energy: uint,
+            total-credits: uint,
+            current-id: uint,
+        })
+    )
+    (let (
+            (waste-type (get waste-type entry))
+            (amount (get amount entry))
+            (efficiency (var-get batch-efficiency))
+            (energy (calculate-energy-output amount efficiency))
+            (credits (calculate-credits energy))
+            (record-id (get current-id state))
+        )
+        (map-set waste-processing-records record-id {
+            facility: (var-get batch-facility),
+            waste-type: waste-type,
+            amount: amount,
+            energy-generated: energy,
+            credits-awarded: credits,
+            processing-date: stacks-block-height,
+            verified: false,
+        })
+        {
+            total-waste: (+ (get total-waste state) amount),
+            total-energy: (+ (get total-energy state) energy),
+            total-credits: (+ (get total-credits state) credits),
+            current-id: (+ record-id u1),
+        }
+    )
+)
+
+(define-public (process-waste-batch
+        (waste-type-1 (string-ascii 20))
+        (amount-1 uint)
+        (waste-type-2 (string-ascii 20))
+        (amount-2 uint)
+        (waste-type-3 (string-ascii 20))
+        (amount-3 uint)
+    )
+    (let (
+            (facility-data (unwrap! (map-get? facilities tx-sender) ERR_FACILITY_NOT_REGISTERED))
+            (entries (list
+                {
+                    waste-type: waste-type-1,
+                    amount: amount-1,
+                }
+                {
+                    waste-type: waste-type-2,
+                    amount: amount-2,
+                }
+                {
+                    waste-type: waste-type-3,
+                    amount: amount-3,
+                }
+            ))
+            (valid-entries (filter is-entry-valid entries))
+        )
+        (asserts! (get is-active facility-data) ERR_NOT_AUTHORIZED)
+        (asserts! (> (len valid-entries) u0) ERR_EMPTY_BATCH)
+        (var-set batch-facility tx-sender)
+        (var-set batch-efficiency (get efficiency-rating facility-data))
+        (let (
+                (start-id (var-get next-record-id))
+                (result (fold process-entry-fold valid-entries {
+                    total-waste: u0,
+                    total-energy: u0,
+                    total-credits: u0,
+                    current-id: start-id,
+                }))
+                (current-balance (get-credit-balance tx-sender))
+            )
+            (map-set facilities tx-sender
+                (merge facility-data {
+                    total-waste-processed: (+ (get total-waste-processed facility-data)
+                        (get total-waste result)
+                    ),
+                    total-credits-generated: (+ (get total-credits-generated facility-data)
+                        (get total-credits result)
+                    ),
+                })
+            )
+            (map-set credit-balances tx-sender
+                (+ current-balance (get total-credits result))
+            )
+            (var-set next-record-id (get current-id result))
+            (var-set total-credits-issued
+                (+ (var-get total-credits-issued) (get total-credits result))
+            )
+            (var-set total-energy-generated
+                (+ (var-get total-energy-generated) (get total-energy result))
+            )
+            (ok (get current-id result))
+        )
+    )
+)
+
+(define-private (is-entry-valid (entry {
+    waste-type: (string-ascii 20),
+    amount: uint,
+}))
+    (and
+        (> (get amount entry) u0)
+        (is-valid-waste-type (get waste-type entry))
+    )
 )
 
 (define-private (is-valid-waste-type (waste-type (string-ascii 20)))
