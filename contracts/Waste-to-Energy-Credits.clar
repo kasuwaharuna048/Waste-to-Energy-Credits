@@ -58,6 +58,7 @@
 (define-data-var next-order-id uint u1)
 (define-data-var total-credits-issued uint u0)
 (define-data-var total-energy-generated uint u0)
+(define-data-var credit-rate uint u100)
 
 (define-read-only (get-facility-info (facility principal))
     (map-get? facilities facility)
@@ -82,6 +83,10 @@
         next-record-id: (var-get next-record-id),
         next-order-id: (var-get next-order-id),
     }
+)
+
+(define-read-only (get-credit-rate)
+    (var-get credit-rate)
 )
 
 (define-public (register-facility
@@ -277,6 +282,15 @@
     )
 )
 
+(define-public (set-credit-rate (new-rate uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (asserts! (> new-rate u0) ERR_INVALID_AMOUNT)
+        (var-set credit-rate new-rate)
+        (ok true)
+    )
+)
+
 (define-private (calculate-energy-output
         (waste-amount uint)
         (efficiency uint)
@@ -285,10 +299,10 @@
 )
 
 (define-private (calculate-credits (energy-generated uint))
-    (/ energy-generated u100)
+    (/ energy-generated (var-get credit-rate))
 )
 
-(define-data-var batch-facility principal tx-sender)
+(define-data-var batch-facility principal CONTRACT_OWNER)
 (define-data-var batch-efficiency uint u0)
 
 (define-private (process-entry-fold
